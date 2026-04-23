@@ -82,11 +82,11 @@ Detecta **80 classes** do dataset COCO (pessoas, carros, animais, objetos domés
 ## Exemplo de execução
 
 ### Upload de Imagem e Detecção de Objetos
-![Uploaded Image](static\ex1.png)
+![Uploaded Image](static/ex1.png)
 
 ### Classificação de Categorias
-![Categories Count](static\ex2.png)
+![Categories Count](static/ex2.png)
 
 ### Análise da Cena
 
-![Description Generation](static\ex3.png)
+![Description Generation](static/ex3.png)
