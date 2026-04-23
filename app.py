@@ -1,20 +1,61 @@
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except Exception:
+    pass
+
 import io
+import os
 import streamlit as st
 import pandas as pd
 from PIL import Image
 
 from utils.detector import load_model, detect_objects, draw_detections, get_summary, count_objects
+from utils.analyzer import create_client, analyze_scene
 
 st.set_page_config(
-    page_title="Detector de Objetos — YOLOv8",
+    page_title="Detector de Objetos — YOLOv8 + Gemini",
     page_icon="🔍",
     layout="wide",
 )
+
+
+def _get_api_key() -> str:
+    # st.secrets raises if no secrets.toml is configured — treat as "not set"
+    try:
+        if "GEMINI_API_KEY" in st.secrets:
+            return st.secrets["GEMINI_API_KEY"]
+    except Exception:
+        pass
+    return os.environ.get("GEMINI_API_KEY", "")
+
+
+GEMINI_API_KEY = _get_api_key()
 
 # ── Sidebar ────────────────────────────────────────────────────────────────────
 
 with st.sidebar:
     st.title("⚙️ Configurações")
+
+    st.subheader("🤖 Análise com IA")
+    ai_configured = bool(GEMINI_API_KEY)
+    enable_ai = st.toggle(
+        "Ativar análise por IA",
+        value=ai_configured,
+        disabled=not ai_configured,
+        help=(
+            "O Gemini descreve a cena detectada."
+            if ai_configured
+            else "API key não configurada — análise indisponível."
+        ),
+    )
+    if ai_configured:
+        st.caption("✅ Gemini configurado")
+    else:
+        st.caption("⚠️ Gemini não configurado")
+
+    st.divider()
+    st.subheader("🔍 Detecção")
 
     confidence = st.slider(
         "Confiança mínima",
@@ -26,7 +67,11 @@ with st.sidebar:
         "Modelo",
         ["yolov8n.pt", "yolov8s.pt", "yolov8m.pt"],
         index=0,
-        help="Nano → mais rápido | Medium → mais preciso",
+        format_func=lambda x: {
+            "yolov8n.pt": "yolov8n (rápido)",
+            "yolov8s.pt": "yolov8s (balanceado)",
+            "yolov8m.pt": "yolov8m (preciso)",
+        }[x],
     )
 
     st.divider()
@@ -58,27 +103,35 @@ model = get_model(model_name)
 
 # ── Interface principal ────────────────────────────────────────────────────────
 
-st.title("🔍 Detector de Objetos em Tempo Real")
+st.title("🔍 Detector de Objetos + Análise de Cena")
 st.markdown(
-    "Faça upload de uma imagem e o modelo **YOLOv8** identificará automaticamente "
-    "os objetos presentes, desenhando bounding boxes com nome e confiança."
+    "Faça upload (ou tire uma foto) de uma imagem. O **YOLOv8** identifica os objetos "
+    "e o **Gemini** descreve a cena como um humano descreveria."
 )
 
-uploaded = st.file_uploader(
-    "Escolha uma imagem",
-    type=["jpg", "jpeg", "png", "webp"],
-    help="Tamanho máximo: 10 MB",
-)
+tab_upload, tab_camera = st.tabs(["📁 Upload de arquivo", "📷 Tirar foto"])
 
-if uploaded is None:
-    st.info("📂 Aguardando upload de imagem…")
+with tab_upload:
+    uploaded = st.file_uploader(
+        "Escolha uma imagem",
+        type=["jpg", "jpeg", "png", "webp"],
+        help="Tamanho máximo: 10 MB",
+    )
+
+with tab_camera:
+    snapshot = st.camera_input("Câmera")
+
+source = uploaded or snapshot
+
+if source is None:
+    st.info("📂 Aguardando imagem — faça upload ou use a câmera.")
     st.stop()
 
 # Carregar imagem
 try:
-    image = Image.open(uploaded)
-    image.verify()          # detecta arquivos corrompidos
-    image = Image.open(uploaded)   # reabrir após verify()
+    image = Image.open(source)
+    image.verify()
+    image = Image.open(source)
 except Exception:
     st.error("❌ Não foi possível abrir a imagem. Verifique se o arquivo não está corrompido.")
     st.stop()
@@ -127,7 +180,40 @@ with col_count:
     for obj, n in counts.items():
         st.metric(label=obj, value=n)
 
+# ── Análise com Gemini ─────────────────────────────────────────────────────────
+
+st.divider()
+st.subheader("🤖 Análise da cena (Gemini)")
+
+if not GEMINI_API_KEY:
+    st.info(
+        "💡 Análise por IA indisponível — `GEMINI_API_KEY` não configurada. "
+        "Defina em `.streamlit/secrets.toml` (local) ou nos Secrets do deploy para ativar."
+    )
+elif not enable_ai:
+    st.caption("Análise por IA desativada na barra lateral.")
+else:
+    with st.spinner("Analisando cena…"):
+        try:
+            client = create_client(GEMINI_API_KEY)
+            analysis = analyze_scene(client, summary)
+            st.markdown(analysis)
+        except Exception as e:
+            msg = str(e).lower()
+            if "api key" in msg or "api_key" in msg or "unauthenticated" in msg or "permission" in msg:
+                st.warning(
+                    "⚠️ API key inválida ou sem permissão. Verifique a chave em "
+                    "[aistudio.google.com/apikey](https://aistudio.google.com/apikey)."
+                )
+            elif "quota" in msg or "rate" in msg or "resource_exhausted" in msg:
+                st.warning("⚠️ Limite de requisições atingido. Tente novamente em alguns instantes.")
+            else:
+                st.warning(f"⚠️ Não foi possível analisar a cena: {e}")
+
+            print("Erro durante análise com Gemini: ", e)
 # ── Download ───────────────────────────────────────────────────────────────────
+
+st.divider()
 
 buf = io.BytesIO()
 Image.fromarray(annotated).save(buf, format="PNG")
